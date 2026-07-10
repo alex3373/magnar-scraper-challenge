@@ -30,16 +30,17 @@ export function extractViewStateFromHtml(html: string): string {
   return viewState;
 }
 
-export function extractUpdateFromPartialResponse(xml: string, updateId: string): string | null {
+export function extractUpdateFromPartialResponse(
+  xml: string,
+  updateId: string
+): string | null {
   const escapedId = updateId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   const cdataRegex = new RegExp(
     `<update id="${escapedId}"><!\\[CDATA\\[([\\s\\S]*?)\\]\\]></update>`
   );
 
-  const plainRegex = new RegExp(
-    `<update id="${escapedId}">([\\s\\S]*?)</update>`
-  );
+  const plainRegex = new RegExp(`<update id="${escapedId}">([\\s\\S]*?)</update>`);
 
   const cdataMatch = xml.match(cdataRegex);
   if (cdataMatch?.[1]) return cdataMatch[1];

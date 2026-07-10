@@ -3,18 +3,25 @@ import { ScrapedDocument } from "./types";
 import { extractUpdateFromPartialResponse } from "./utils";
 
 const FORM_ID = "listarDetalleInfraccionRAAForm";
-const SOURCE_SITE = "OEFA - Resoluciones del Tribunal de Fiscalización Ambiental";
 
-export function parseDocumentsFromPartialResponse(xml: string, page: number): ScrapedDocument[] {
+export function parseDocumentsFromPartialResponse(
+  xml: string,
+  page: number,
+  sourceSite: string
+): ScrapedDocument[] {
   const tableHtml =
     extractUpdateFromPartialResponse(xml, `${FORM_ID}:dt`) ??
     extractUpdateFromPartialResponse(xml, `${FORM_ID}:pgLista`) ??
     xml;
 
-  return parseDocumentsFromHtml(tableHtml, page);
+  return parseDocumentsFromHtml(tableHtml, page, sourceSite);
 }
 
-function parseDocumentsFromHtml(html: string, page: number): ScrapedDocument[] {
+function parseDocumentsFromHtml(
+  html: string,
+  page: number,
+  sourceSite: string
+): ScrapedDocument[] {
   const safeHtml = html.includes("<table")
     ? html
     : `<table><tbody>${html}</tbody></table>`;
@@ -44,7 +51,7 @@ function parseDocumentsFromHtml(html: string, page: number): ScrapedDocument[] {
       hasPdf: Boolean(pdfInfo.uuid && pdfInfo.actionId),
       pdfUuid: pdfInfo.uuid,
       pdfActionId: pdfInfo.actionId,
-      sourceSite: SOURCE_SITE,
+      sourceSite,
       scrapedAt: new Date().toISOString(),
     });
   });

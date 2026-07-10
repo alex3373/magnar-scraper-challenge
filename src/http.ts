@@ -1,16 +1,21 @@
 import axios, { AxiosInstance, AxiosResponse } from "axios";
-import { extractViewStateFromHtml, extractViewStateFromPartialResponse, sleep } from "./utils";
+import {
+  extractViewStateFromHtml,
+  extractViewStateFromPartialResponse,
+  sleep,
+} from "./utils";
 
-const BASE_URL = "https://publico.oefa.gob.pe/repdig/consulta/consultaTfa.xhtml";
 const FORM_ID = "listarDetalleInfraccionRAAForm";
 
 export class OefaClient {
   private client: AxiosInstance;
   private cookie = "";
   private viewState = "";
-  private sessionUrl = BASE_URL;
+  private sessionUrl: string;
 
-  constructor() {
+  constructor(private readonly baseUrl: string) {
+    this.sessionUrl = baseUrl;
+
     this.client = axios.create({
       timeout: 30000,
       maxRedirects: 5,
@@ -23,7 +28,7 @@ export class OefaClient {
   }
 
   async init(): Promise<void> {
-    const response = await this.client.get(BASE_URL, {
+    const response = await this.client.get(this.baseUrl, {
       headers: {
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       },
@@ -33,8 +38,9 @@ export class OefaClient {
     this.viewState = extractViewStateFromHtml(response.data);
 
     const jsessionId = this.cookie.match(/JSESSIONID=([^;]+)/)?.[1];
+
     if (jsessionId) {
-      this.sessionUrl = `${BASE_URL};jsessionid=${jsessionId}`;
+      this.sessionUrl = `${this.baseUrl};jsessionid=${jsessionId}`;
     }
 
     console.log("Sesión iniciada correctamente");
@@ -93,7 +99,7 @@ export class OefaClient {
           Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           "Content-Type": "application/x-www-form-urlencoded",
           Origin: "https://publico.oefa.gob.pe",
-          Referer: BASE_URL,
+          Referer: this.baseUrl,
           Cookie: this.cookie,
         },
       });
@@ -121,7 +127,7 @@ export class OefaClient {
         "Faces-Request": "partial/ajax",
         "X-Requested-With": "XMLHttpRequest",
         Origin: "https://publico.oefa.gob.pe",
-        Referer: BASE_URL,
+        Referer: this.baseUrl,
         Cookie: this.cookie,
       },
     });

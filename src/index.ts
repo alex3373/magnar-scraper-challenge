@@ -6,11 +6,36 @@ import { createFailedDownload, downloadPdfForDocument } from "./downloader";
 import { FailedDownload, ScrapedDocument } from "./types";
 import { ensureDir, sleep } from "./utils";
 
+const TARGETS = {
+  tfa: {
+    url: "https://publico.oefa.gob.pe/repdig/consulta/consultaTfa.xhtml",
+    label: "OEFA - Resoluciones del Tribunal de Fiscalización Ambiental",
+  },
+  dfsai: {
+    url: "https://publico.oefa.gob.pe/repdig/consulta/consultaDfsai.xhtml",
+    label: "OEFA - Resoluciones Directorales de la DFSAI",
+  },
+} as const;
+
+type TargetKey = keyof typeof TARGETS;
+
+function resolveTarget(): (typeof TARGETS)[TargetKey] {
+  const target = (process.env.TARGET ?? "tfa").toLowerCase();
+
+  if (target !== "tfa" && target !== "dfsai") {
+    throw new Error("TARGET inválido. Usa TARGET=tfa o TARGET=dfsai");
+  }
+
+  return TARGETS[target];
+}
+
 const CONFIG = {
-  // En el sitio OEFA, idsector=1 corresponde al sector usado durante la exploración.
+  target: process.env.TARGET ?? "tfa",
+
+  // idsector=1 corresponde al sector usado durante la exploración.
   sectorId: process.env.SECTOR_ID ?? "1",
 
-  // Limitar por defecto para no sobrecargar el sitio durante pruebas.
+  // Límites por defecto para no sobrecargar el sitio durante pruebas.
   maxPages: Number(process.env.MAX_PAGES ?? "3"),
   rowsPerPage: Number(process.env.ROWS_PER_PAGE ?? "10"),
   downloadLimit: Number(process.env.DOWNLOAD_LIMIT ?? "5"),
@@ -25,7 +50,11 @@ async function main(): Promise<void> {
   ensureDir(DATA_DIR);
   ensureDir(DOWNLOADS_DIR);
 
-  const client = new OefaClient();
+  const target = resolveTarget();
+
+  console.log(`Módulo seleccionado: ${target.label}`);
+
+  const client = new OefaClient(target.url);
 
   console.log("Iniciando sesión...");
   await client.init();
@@ -36,7 +65,12 @@ async function main(): Promise<void> {
   console.log("Ejecutando búsqueda inicial...");
   const firstPageXml = await client.search(CONFIG.sectorId);
 
-  const firstPageDocuments = parseDocumentsFromPartialResponse(firstPageXml, 1);
+  const firstPageDocuments = parseDocumentsFromPartialResponse(
+    firstPageXml,
+    1,
+    target.label
+  );
+
   allDocuments.push(...firstPageDocuments);
 
   console.log(`Página 1: ${firstPageDocuments.length} documentos extraídos`);
@@ -48,8 +82,12 @@ async function main(): Promise<void> {
 
     console.log(`Extrayendo página ${page}...`);
     const pageXml = await client.paginate(first, CONFIG.rowsPerPage, CONFIG.sectorId);
-    await fs.writeFile(path.join(DATA_DIR, `page-${page}.xml`), pageXml, "utf-8");
-    const pageDocuments = parseDocumentsFromPartialResponse(pageXml, page);
+
+    const pageDocuments = parseDocumentsFromPartialResponse(
+      pageXml,
+      page,
+      target.label
+    );
 
     if (pageDocuments.length === 0) {
       console.log(`Página ${page}: sin resultados, finalizando paginación`);
@@ -94,12 +132,7 @@ async function main(): Promise<void> {
   const failedPath = path.join(DATA_DIR, "failed-downloads.json");
   await fs.writeFile(failedPath, JSON.stringify(failedDownloads, null, 2), "utf-8");
 
-  const documentsWithUpdatedPdfNamesPath = path.join(DATA_DIR, "documents.json");
-  await fs.writeFile(
-    documentsWithUpdatedPdfNamesPath,
-    JSON.stringify(allDocuments, null, 2),
-    "utf-8"
-  );
+  await fs.writeFile(documentsPath, JSON.stringify(allDocuments, null, 2), "utf-8");
 
   console.log("Proceso finalizado");
   console.log(`Total documentos extraídos: ${allDocuments.length}`);
