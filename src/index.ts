@@ -1,9 +1,12 @@
 import fs from "fs/promises";
 import path from "path";
 import { OefaClient } from "./http";
-import { parseDocumentsFromPartialResponse } from "./parser";
+import {
+  parseDocumentsFromPartialResponse,
+  parseSectorOptionsFromHtml,
+} from "./parser";
 import { createFailedDownload, downloadPdfForDocument } from "./downloader";
-import { FailedDownload, ScrapedDocument } from "./types";
+import { FailedDownload, ScrapedDocument, SectorOption } from "./types";
 import { ensureDir, sleep } from "./utils";
 
 const TARGETS = {
@@ -19,97 +22,158 @@ const TARGETS = {
 
 type TargetKey = keyof typeof TARGETS;
 
-function resolveTarget(): (typeof TARGETS)[TargetKey] {
-  const target = (process.env.TARGET ?? "tfa").toLowerCase();
-
-  if (target !== "tfa" && target !== "dfsai") {
-    throw new Error("TARGET inválido. Usa TARGET=tfa o TARGET=dfsai");
-  }
-
-  return TARGETS[target];
-}
-
 const CONFIG = {
-  target: process.env.TARGET ?? "tfa",
-
-  // idsector=1 corresponde al sector usado durante la exploración.
-  sectorId: process.env.SECTOR_ID ?? "1",
-
-  // Límites por defecto para no sobrecargar el sitio durante pruebas.
+  target: (process.env.TARGET ?? "tfa").toLowerCase(),
+  sectorId: (process.env.SECTOR_ID ?? "1").toLowerCase(),
   maxPages: Number(process.env.MAX_PAGES ?? "3"),
   rowsPerPage: Number(process.env.ROWS_PER_PAGE ?? "10"),
   downloadLimit: Number(process.env.DOWNLOAD_LIMIT ?? "5"),
-
   requestDelayMs: Number(process.env.REQUEST_DELAY_MS ?? "1200"),
 };
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DOWNLOADS_DIR = path.join(process.cwd(), "downloads");
 
+function resolveTargets(): Array<(typeof TARGETS)[TargetKey]> {
+  if (CONFIG.target === "all") {
+    return [TARGETS.tfa, TARGETS.dfsai];
+  }
+
+  if (CONFIG.target !== "tfa" && CONFIG.target !== "dfsai") {
+    throw new Error("TARGET inválido. Usa TARGET=tfa, TARGET=dfsai o TARGET=all");
+  }
+
+  return [TARGETS[CONFIG.target as TargetKey]];
+}
+
+function resolveSectors(availableSectors: SectorOption[]): SectorOption[] {
+  if (CONFIG.sectorId === "all") {
+    return availableSectors;
+  }
+
+  const selected = availableSectors.find((sector) => sector.value === CONFIG.sectorId);
+
+  if (selected) {
+    return [selected];
+  }
+
+  return [
+    {
+      value: CONFIG.sectorId,
+      label: `Sector ${CONFIG.sectorId}`,
+    },
+  ];
+}
+
 async function main(): Promise<void> {
   ensureDir(DATA_DIR);
   ensureDir(DOWNLOADS_DIR);
 
-  const target = resolveTarget();
-
-  console.log(`Módulo seleccionado: ${target.label}`);
-
-  const client = new OefaClient(target.url);
-
-  console.log("Iniciando sesión...");
-  await client.init();
-
   const allDocuments: ScrapedDocument[] = [];
   const failedDownloads: FailedDownload[] = [];
+  let downloadedCount = 0;
 
-  console.log("Ejecutando búsqueda inicial...");
-  const firstPageXml = await client.search(CONFIG.sectorId);
+  const targets = resolveTargets();
 
-  const firstPageDocuments = parseDocumentsFromPartialResponse(
-    firstPageXml,
-    1,
-    target.label
-  );
+  for (const target of targets) {
+    console.log(`Módulo seleccionado: ${target.label}`);
+    console.log("Iniciando sesión...");
 
-  allDocuments.push(...firstPageDocuments);
+    const client = new OefaClient(target.url);
+    await client.init();
 
-  console.log(`Página 1: ${firstPageDocuments.length} documentos extraídos`);
+    const availableSectors = parseSectorOptionsFromHtml(client.getInitialHtml());
+    const sectors = resolveSectors(availableSectors);
 
-  for (let page = 2; page <= CONFIG.maxPages; page++) {
-    const first = (page - 1) * CONFIG.rowsPerPage;
-
-    await sleep(CONFIG.requestDelayMs);
-
-    console.log(`Extrayendo página ${page}...`);
-    const pageXml = await client.paginate(first, CONFIG.rowsPerPage, CONFIG.sectorId);
-
-    const pageDocuments = parseDocumentsFromPartialResponse(
-      pageXml,
-      page,
-      target.label
+    console.log(
+      `Sectores a procesar: ${sectors.map((sector) => `${sector.label} (${sector.value})`).join(", ")}`
     );
 
-    if (pageDocuments.length === 0) {
-      console.log(`Página ${page}: sin resultados, finalizando paginación`);
-      break;
-    }
+    for (const sector of sectors) {
+      console.log(`Ejecutando búsqueda para sector: ${sector.label} (${sector.value})`);
 
-    allDocuments.push(...pageDocuments);
-    console.log(`Página ${page}: ${pageDocuments.length} documentos extraídos`);
+      const firstPageXml = await client.search(sector.value);
+
+      const firstPageDocuments = parseDocumentsFromPartialResponse(
+        firstPageXml,
+        1,
+        target.label,
+        sector
+      );
+
+      allDocuments.push(...firstPageDocuments);
+
+      console.log(`Página 1: ${firstPageDocuments.length} documentos extraídos`);
+
+      downloadedCount = await downloadSomePdfs(
+        client,
+        firstPageDocuments,
+        failedDownloads,
+        sector.value,
+        downloadedCount
+      );
+
+      for (let page = 2; page <= CONFIG.maxPages; page++) {
+        const first = (page - 1) * CONFIG.rowsPerPage;
+
+        await sleep(CONFIG.requestDelayMs);
+
+        console.log(`Extrayendo página ${page}...`);
+        const pageXml = await client.paginate(first, CONFIG.rowsPerPage, sector.value);
+
+        const pageDocuments = parseDocumentsFromPartialResponse(
+          pageXml,
+          page,
+          target.label,
+          sector
+        );
+
+        if (pageDocuments.length === 0) {
+          console.log(`Página ${page}: sin resultados, finalizando paginación`);
+          break;
+        }
+
+        allDocuments.push(...pageDocuments);
+        console.log(`Página ${page}: ${pageDocuments.length} documentos extraídos`);
+
+        downloadedCount = await downloadSomePdfs(
+          client,
+          pageDocuments,
+          failedDownloads,
+          sector.value,
+          downloadedCount
+        );
+      }
+    }
   }
 
   const documentsPath = path.join(DATA_DIR, "documents.json");
+  const failedPath = path.join(DATA_DIR, "failed-downloads.json");
+
   await fs.writeFile(documentsPath, JSON.stringify(allDocuments, null, 2), "utf-8");
+  await fs.writeFile(failedPath, JSON.stringify(failedDownloads, null, 2), "utf-8");
 
-  console.log(`Metadata guardada en ${documentsPath}`);
+  console.log("Proceso finalizado");
+  console.log(`Total documentos extraídos: ${allDocuments.length}`);
+  console.log(`PDFs descargados: ${downloadedCount}`);
+  console.log(`Descargas fallidas: ${failedDownloads.length}`);
+}
 
-  const documentsWithPdf = allDocuments
-    .filter((document) => document.hasPdf)
-    .slice(0, CONFIG.downloadLimit);
+async function downloadSomePdfs(
+  client: OefaClient,
+  documents: ScrapedDocument[],
+  failedDownloads: FailedDownload[],
+  sectorId: string,
+  downloadedCount: number
+): Promise<number> {
+  if (CONFIG.downloadLimit <= 0 || downloadedCount >= CONFIG.downloadLimit) {
+    return downloadedCount;
+  }
 
-  console.log(`Descargando ${documentsWithPdf.length} PDFs de prueba...`);
+  for (const document of documents) {
+    if (downloadedCount >= CONFIG.downloadLimit) break;
+    if (!document.hasPdf) continue;
 
-  for (const document of documentsWithPdf) {
     try {
       await sleep(CONFIG.requestDelayMs);
 
@@ -117,10 +181,11 @@ async function main(): Promise<void> {
         client,
         document,
         DOWNLOADS_DIR,
-        CONFIG.sectorId
+        sectorId
       );
 
       if (filePath) {
+        downloadedCount++;
         console.log(`PDF descargado: ${filePath}`);
       }
     } catch (error) {
@@ -129,14 +194,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const failedPath = path.join(DATA_DIR, "failed-downloads.json");
-  await fs.writeFile(failedPath, JSON.stringify(failedDownloads, null, 2), "utf-8");
-
-  await fs.writeFile(documentsPath, JSON.stringify(allDocuments, null, 2), "utf-8");
-
-  console.log("Proceso finalizado");
-  console.log(`Total documentos extraídos: ${allDocuments.length}`);
-  console.log(`Descargas fallidas: ${failedDownloads.length}`);
+  return downloadedCount;
 }
 
 main().catch((error) => {

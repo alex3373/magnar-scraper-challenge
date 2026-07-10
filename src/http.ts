@@ -12,6 +12,7 @@ export class OefaClient {
   private cookie = "";
   private viewState = "";
   private sessionUrl: string;
+  private initialHtml = "";
 
   constructor(private readonly baseUrl: string) {
     this.sessionUrl = baseUrl;
@@ -27,6 +28,10 @@ export class OefaClient {
     });
   }
 
+  getInitialHtml(): string {
+    return this.initialHtml;
+  }
+
   async init(): Promise<void> {
     const response = await this.client.get(this.baseUrl, {
       headers: {
@@ -34,6 +39,7 @@ export class OefaClient {
       },
     });
 
+    this.initialHtml = response.data;
     this.cookie = this.extractCookie(response);
     this.viewState = extractViewStateFromHtml(response.data);
 

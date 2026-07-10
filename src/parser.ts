@@ -1,26 +1,49 @@
 import * as cheerio from "cheerio";
-import { ScrapedDocument } from "./types";
+import { ScrapedDocument, SectorOption } from "./types";
 import { extractUpdateFromPartialResponse } from "./utils";
 
 const FORM_ID = "listarDetalleInfraccionRAAForm";
 
+export function parseSectorOptionsFromHtml(html: string): SectorOption[] {
+  const $ = cheerio.load(html);
+  const options: SectorOption[] = [];
+
+  $('select[name$=":idsector"] option, select[id$=":idsector"] option').each(
+    (_, option) => {
+      const value = $(option).attr("value")?.trim() ?? "";
+      const label = normalize($(option).text());
+
+      if (!value || !label || value === "0") return;
+
+      options.push({
+        value,
+        label,
+      });
+    }
+  );
+
+  return options;
+}
+
 export function parseDocumentsFromPartialResponse(
   xml: string,
   page: number,
-  sourceSite: string
+  sourceSite: string,
+  sectorFilter?: SectorOption
 ): ScrapedDocument[] {
   const tableHtml =
     extractUpdateFromPartialResponse(xml, `${FORM_ID}:dt`) ??
     extractUpdateFromPartialResponse(xml, `${FORM_ID}:pgLista`) ??
     xml;
 
-  return parseDocumentsFromHtml(tableHtml, page, sourceSite);
+  return parseDocumentsFromHtml(tableHtml, page, sourceSite, sectorFilter);
 }
 
 function parseDocumentsFromHtml(
   html: string,
   page: number,
-  sourceSite: string
+  sourceSite: string,
+  sectorFilter?: SectorOption
 ): ScrapedDocument[] {
   const safeHtml = html.includes("<table")
     ? html
@@ -52,6 +75,8 @@ function parseDocumentsFromHtml(
       pdfUuid: pdfInfo.uuid,
       pdfActionId: pdfInfo.actionId,
       sourceSite,
+      sectorFilterId: sectorFilter?.value,
+      sectorFilterName: sectorFilter?.label,
       scrapedAt: new Date().toISOString(),
     });
   });

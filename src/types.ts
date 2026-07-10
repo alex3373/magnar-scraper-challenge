@@ -1,3 +1,8 @@
+export interface SectorOption {
+  value: string;
+  label: string;
+}
+
 export interface ScrapedDocument {
   page: number;
   rowNumber: string;
@@ -11,6 +16,8 @@ export interface ScrapedDocument {
   pdfActionId?: string;
   pdfFileName?: string;
   sourceSite: string;
+  sectorFilterId?: string;
+  sectorFilterName?: string;
   scrapedAt: string;
 }
 
